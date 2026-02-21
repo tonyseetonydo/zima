@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zima</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #f5f3ee;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: Georgia, 'Times New Roman', serif;
+    color: #2c2c2c;
+  }
+
+  canvas {
+    background: #fff;
+    box-shadow: 0 2px 20px rgba(0,0,0,0.08);
+    display: block;
+  }
+
+  .prompt-bar {
+    margin-top: 32px;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .prompt-bar input {
+    font-family: Georgia, serif;
+    font-size: 15px;
+    padding: 10px 16px;
+    border: 1px solid #d4d0c8;
+    border-radius: 4px;
+    width: 360px;
+    background: #fff;
+    color: #2c2c2c;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+
+  .prompt-bar input:focus {
+    border-color: #8a8578;
+  }
+
+  .prompt-bar input::placeholder {
+    color: #b0aa9e;
+    font-style: italic;
+  }
+
+  .prompt-bar button {
+    font-family: Georgia, serif;
+    font-size: 15px;
+    padding: 10px 24px;
+    background: #2c2c2c;
+    color: #f5f3ee;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: opacity 0.2s;
+  }
+
+  .prompt-bar button:hover { opacity: 0.8; }
+  .prompt-bar button:disabled { opacity: 0.4; cursor: default; }
+
+  .statement {
+    margin-top: 28px;
+    max-width: 520px;
+    text-align: center;
+    font-size: 15px;
+    line-height: 1.6;
+    font-style: italic;
+    color: #5a5549;
+    opacity: 0;
+    transition: opacity 1.2s ease-in;
+  }
+
+  .statement.visible { opacity: 1; }
+  .statement.error { font-style: normal; color: #9e4a4a; }
+</style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+
+<div class="prompt-bar">
+  <input type="text" id="prompt" placeholder="give it a feeling, or leave blank...">
+  <button id="paint-btn">Paint</button>
+</div>
+
+<div class="statement" id="statement"></div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const promptInput = document.getElementById('prompt');
+const paintBtn = document.getElementById('paint-btn');
+const statementEl = document.getElementById('statement');
+
+function sizeCanvas() {
+  const side = Math.min(window.innerWidth - 48, window.innerHeight - 180, 720);
+  canvas.width = side;
+  canvas.height = side;
+}
+sizeCanvas();
+
+// Convert 0-100 coordinates to canvas pixels
+function px(v) { return (v / 100) * canvas.width; }
+
+function renderBrush(data) {
+  ctx.save();
+
+  if (data.tool === 'stroke') {
+    ctx.globalAlpha = data.opacity ?? 1;
+    ctx.strokeStyle = data.color;
+    ctx.lineWidth = px(data.width);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(px(data.x1), px(data.y1));
+    ctx.lineTo(px(data.x2), px(data.y2));
+    ctx.stroke();
+  }
+
+  else if (data.tool === 'dot') {
+    ctx.globalAlpha = data.opacity ?? 1;
+    ctx.fillStyle = data.color;
+    ctx.beginPath();
+    ctx.arc(px(data.x), px(data.y), px(data.size), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  else if (data.tool === 'fill') {
+    ctx.globalAlpha = data.opacity ?? 1;
+    ctx.fillStyle = data.color;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  else if (data.tool === 'blend') {
+    const cx = px(data.x);
+    const cy = px(data.y);
+    const r = px(data.radius);
+    const intensity = data.intensity ?? 0.5;
+
+    // Simple blend: sample the area and redraw it blurred
+    const sx = Math.max(0, Math.floor(cx - r));
+    const sy = Math.max(0, Math.floor(cy - r));
+    const sw = Math.min(canvas.width - sx, Math.ceil(r * 2));
+    const sh = Math.min(canvas.height - sy, Math.ceil(r * 2));
+
+    if (sw > 0 && sh > 0) {
+      ctx.globalAlpha = intensity;
+      ctx.filter = `blur(${r * 0.4}px)`;
+      const imageData = ctx.getImageData(sx, sy, sw, sh);
+      ctx.putImageData(imageData, sx, sy);
+      // Draw blurred version on top
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = sw;
+      tempCanvas.height = sh;
+      const tempCtx = tempCanvas.getContext('2d');
+      tempCtx.putImageData(imageData, 0, 0);
+      ctx.drawImage(tempCanvas, sx, sy);
+    }
+  }
+
+  ctx.restore();
+}
+
+async function startPainting() {
+  const prompt = promptInput.value.trim();
+
+  // Reset
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  statementEl.classList.remove('visible', 'error');
+  statementEl.textContent = '';
+  paintBtn.disabled = true;
+  promptInput.disabled = true;
+
+  const response = await fetch('/paint', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: prompt || undefined }),
+  });
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    // Parse SSE events from buffer
+    const lines = buffer.split('\n');
+    buffer = '';
+
+    let eventType = null;
+    for (const line of lines) {
+      if (line.startsWith('event: ')) {
+        eventType = line.slice(7);
+      } else if (line.startsWith('data: ')) {
+        const data = JSON.parse(line.slice(6));
+        if (eventType === 'brush') {
+          renderBrush(data);
+        } else if (eventType === 'done') {
+          if (data.statement) {
+            statementEl.textContent = `"${data.statement}"`;
+            // Small delay before fade in
+            setTimeout(() => statementEl.classList.add('visible'), 300);
+          }
+        } else if (eventType === 'error') {
+          statementEl.textContent = data.message;
+          statementEl.classList.add('visible', 'error');
+          paintBtn.disabled = false;
+          promptInput.disabled = false;
+        }
+        eventType = null;
+      } else if (line === '') {
+        // End of event block, reset
+        eventType = null;
+      } else {
+        // Incomplete line, put back in buffer
+        buffer += line + '\n';
+      }
+    }
+  }
+
+  paintBtn.disabled = false;
+  promptInput.disabled = false;
+}
+
+paintBtn.addEventListener('click', startPainting);
+promptInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !paintBtn.disabled) startPainting();
+});
+</script>
+</body>
+</html>
